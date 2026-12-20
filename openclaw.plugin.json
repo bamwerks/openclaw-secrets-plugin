@@ -22,6 +22,11 @@
         "description": "Path to the secrets broker binary",
         "default": "/usr/local/libexec/openclaw/secrets-broker"
       },
+      "brokerUser": {
+        "type": "string",
+        "description": "Account the secrets broker runs as (sudo -u). Required for secrets_invoke.",
+        "default": ""
+      },
       "secretsBin": {
         "type": "string",
         "description": "Path to the secrets script",

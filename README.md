@@ -126,6 +126,7 @@ All config values are optional (defaults shown):
         "registryPath": "/opt/openclaw/.openclaw/workspace/scripts/secrets.registry",
         "grantsDir": "/opt/openclaw/.openclaw/grants",
         "brokerBin": "/usr/local/libexec/openclaw/secrets-broker",
+        "brokerUser": "<admin-account>",
         "secretsBin": "/opt/openclaw/.openclaw/workspace/scripts/secrets",
         "grantTtlSlackMs": 5000
       }
