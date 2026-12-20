@@ -9,6 +9,7 @@ export interface PluginConfig {
   registryPath: string;         // default: "/opt/openclaw/.openclaw/workspace/scripts/secrets.registry"
   grantsDir: string;            // default: "/opt/openclaw/.openclaw/grants"
   brokerBin: string;            // default: "/usr/local/libexec/openclaw/secrets-broker"
+  brokerUser: string;           // default: "" — account the broker runs as; required for secrets_invoke
   secretsBin: string;           // default: "/opt/openclaw/.openclaw/workspace/scripts/secrets"
   grantTtlSlackMs: number;      // default: 5000
   grantDefaultTtlSeconds: number; // default: 300 (5 min)

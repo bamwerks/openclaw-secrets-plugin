@@ -5,6 +5,7 @@ export const DEFAULT_CONFIG: PluginConfig = {
     "/opt/openclaw/.openclaw/workspace/scripts/secrets.registry",
   grantsDir: "/opt/openclaw/.openclaw/grants",
   brokerBin: "/usr/local/libexec/openclaw/secrets-broker",
+  brokerUser: "",
   secretsBin: "/opt/openclaw/.openclaw/workspace/scripts/secrets",
   grantTtlSlackMs: 5000,
   grantDefaultTtlSeconds: 300,
@@ -28,6 +29,10 @@ export function resolveConfig(
       typeof pluginConfig["brokerBin"] === "string"
         ? pluginConfig["brokerBin"]
         : DEFAULT_CONFIG.brokerBin,
+    brokerUser:
+      typeof pluginConfig["brokerUser"] === "string"
+        ? pluginConfig["brokerUser"]
+        : DEFAULT_CONFIG.brokerUser,
     secretsBin:
       typeof pluginConfig["secretsBin"] === "string"
         ? pluginConfig["secretsBin"]

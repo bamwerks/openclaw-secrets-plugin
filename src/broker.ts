@@ -1,8 +1,9 @@
 /**
  * broker.ts — Broker proxy for restricted secret invocation.
  *
- * The secrets-broker binary runs as sirbam (sudoers: NOPASSWD).
- * It reads the secret from bamwerks.keychain-db and executes the
+ * The secrets-broker binary runs as the configured broker user (`brokerUser`),
+ * via a sudoers rule scoped to that one binary. It reads the secret from the
+ * broker user's keychain and executes the
  * requested command with the secret injected — the value NEVER
  * returns to the agent.
  *
@@ -25,6 +26,9 @@ export const SUDO_BIN = "/usr/bin/sudo";
 /** Regex for allowed arg characters — no shell metacharacters */
 const SAFE_ARG_RE = /^[\w\-\.\/=:@]+$/;
 
+/** POSIX-style account name: what sudo -u accepts without surprises */
+const SAFE_USER_RE = /^[a-z_][a-z0-9_\-]{0,31}$/;
+
 export interface BrokerInvokeResult {
   success: boolean;
   exitCode: number;
@@ -39,14 +43,23 @@ export interface BrokerInvokeResult {
  * @param command     - Whitelisted command alias (pre-validated ^[\w\-]+$)
  * @param args        - Additional arguments (each validated against SAFE_ARG_RE)
  * @param allowedCmds - Set of allowed command aliases from config
+ * @param brokerUser  - Account the broker runs as (sudo -u), from config
  */
 export async function invokeBroker(
   brokerBin: string,
   name: string,
   command: string,
   args: string[],
-  allowedCmds: Set<string>
+  allowedCmds: Set<string>,
+  brokerUser: string
 ): Promise<BrokerInvokeResult> {
+  // Validate broker user: must be configured, never a default account name
+  if (!SAFE_USER_RE.test(brokerUser)) {
+    throw new Error(
+      "brokerUser is not set or invalid. Set plugins.config.openclaw-secrets-plugin.brokerUser to the account that owns the broker keychain."
+    );
+  }
+
   // Validate name
   if (!/^[\w\-]+$/.test(name)) {
     throw new Error(`Invalid name: "${name}"`);
@@ -68,8 +81,8 @@ export async function invokeBroker(
   }
 
   // Build argv — no shell involved
-  // sudo -n -u sirbam <brokerBin> <name> <command> [args...]
-  const argv = ["-n", "-u", "sirbam", brokerBin, name, command, ...args];
+  // sudo -n -u <brokerUser> <brokerBin> <name> <command> [args...]
+  const argv = ["-n", "-u", brokerUser, brokerBin, name, command, ...args];
 
   try {
     await execFileAsync(SUDO_BIN, argv, {

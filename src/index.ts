@@ -92,7 +92,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
     label: "Get Secret",
     description:
       "Retrieve a secret value by name. Open secrets are returned directly. " +
-      "Controlled secrets require an active grant (approved by Sirbam). " +
+      "Controlled secrets require an active grant (approved by the human operator). " +
       "Restricted secrets are agent-blind — metadata only, no value ever returned.",
     parameters: SecretsGetParams,
     ownerOnly: true,
@@ -140,7 +140,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
                 type: "text" as const,
                 text:
                   `Access to "${name}" requires approval.\n` +
-                  `Ask Sirbam to run: approve ${name} <TOTP_CODE>`,
+                  `Ask the operator to run: approve ${name} <TOTP_CODE>`,
               },
             ],
             details: null,
@@ -458,7 +458,7 @@ function createSecretsInvokeTool(cfg: PluginConfig): AnyAgentTool {
       }
 
       try {
-        const result = await invokeBroker(cfg.brokerBin, name, command, args, allowedCmds);
+        const result = await invokeBroker(cfg.brokerBin, name, command, args, allowedCmds, cfg.brokerUser);
         return {
           content: [{
             type: "text" as const,
