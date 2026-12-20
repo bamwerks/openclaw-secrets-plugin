@@ -73,9 +73,9 @@ describe("grant expiry math", () => {
   });
 });
 
-describe("full registry parsing (Bamwerks defaults)", () => {
+describe("full registry parsing (BamWerks defaults)", () => {
   const REGISTRY = `
-# Bamwerks Secrets Registry
+# BamWerks Secrets Registry
 # Format: name|tier  (tier: open | controlled | restricted)
 bamwerks_app_id|open
 bamwerks_app_pem|open

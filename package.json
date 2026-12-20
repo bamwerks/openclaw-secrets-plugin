@@ -2,6 +2,7 @@
   "name": "openclaw-secrets-plugin",
   "version": "1.0.0",
   "description": "Tiered, TOTP-gated, agent-blind secrets access plugin for OpenClaw",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
