@@ -9,12 +9,12 @@
     "properties": {
       "registryPath": {
         "type": "string",
-        "description": "Path to the secrets registry file",
+        "description": "Path to the secrets registry file. Must not be writable by the openclaw account, or agents can change tiers.",
         "default": "/opt/openclaw/.openclaw/workspace/scripts/secrets.registry"
       },
       "grantsDir": {
         "type": "string",
-        "description": "Directory for grant files",
+        "description": "Directory the secrets-approve helper writes signed grant files to",
         "default": "/opt/openclaw/.openclaw/grants"
       },
       "brokerBin": {
@@ -22,15 +22,55 @@
         "description": "Path to the secrets broker binary",
         "default": "/usr/local/libexec/openclaw/secrets-broker"
       },
+      "brokerUser": {
+        "type": "string",
+        "description": "Account the secrets broker and secrets-approve helper run as (sudo -u). Required for secrets_grant, secrets_elevate and secrets_invoke.",
+        "default": ""
+      },
       "secretsBin": {
         "type": "string",
         "description": "Path to the secrets script",
         "default": "/opt/openclaw/.openclaw/workspace/scripts/secrets"
       },
+      "approveBin": {
+        "type": "string",
+        "description": "Path to the secrets-approve helper, the only writer of grant files. Root-owned.",
+        "default": "/usr/local/libexec/openclaw/secrets-approve.mjs"
+      },
+      "grantPublicKeyPath": {
+        "type": "string",
+        "description": "Ed25519 public key that grant signatures are checked against. Must not be writable by the openclaw account.",
+        "default": "/usr/local/etc/openclaw/grant-signing.pub"
+      },
       "grantTtlSlackMs": {
         "type": "number",
-        "description": "Grant TTL slack in milliseconds",
-        "default": 5000
+        "description": "Clock slack for grant expiry, in milliseconds (0 to 60000)",
+        "default": 5000,
+        "minimum": 0,
+        "maximum": 60000
+      },
+      "grantDefaultTtlSeconds": {
+        "type": "integer",
+        "description": "TTL requested when secrets_grant is called without ttlSeconds",
+        "default": 300,
+        "minimum": 1,
+        "maximum": 86400
+      },
+      "grantMaxTtlSeconds": {
+        "type": "integer",
+        "description": "Largest TTL the plugin will request. The helper applies its own cap (maxTtlSeconds) as well.",
+        "default": 3600,
+        "minimum": 1,
+        "maximum": 86400
+      },
+      "allowedCommands": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[\\w-]+$"
+        },
+        "description": "Broker command aliases secrets_invoke may run",
+        "default": []
       }
     },
     "additionalProperties": false

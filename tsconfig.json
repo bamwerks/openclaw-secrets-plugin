@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "allowJs": true,
+    "checkJs": true,
     "noImplicitAny": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
@@ -15,7 +17,8 @@
   },
   "include": [
     "src/**/*.ts",
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "helper/**/*.mjs"
   ],
   "exclude": [
     "node_modules",

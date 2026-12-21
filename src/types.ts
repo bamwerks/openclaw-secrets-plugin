@@ -11,8 +11,11 @@ export interface PluginConfig {
   brokerBin: string;            // default: "/usr/local/libexec/openclaw/secrets-broker"
   brokerUser: string;           // default: "" — account the broker runs as; required for secrets_invoke
   secretsBin: string;           // default: "/opt/openclaw/.openclaw/workspace/scripts/secrets"
+  approveBin: string;           // default: "/usr/local/libexec/openclaw/secrets-approve.mjs" — sole grant writer, runs as brokerUser
+  grantPublicKeyPath: string;   // default: "/usr/local/etc/openclaw/grant-signing.pub" — must not be writable by openclaw
   grantTtlSlackMs: number;      // default: 5000
   grantDefaultTtlSeconds: number; // default: 300 (5 min)
+  grantMaxTtlSeconds: number;   // default: 3600 — plugin-side clamp; the helper enforces its own cap
   allowedCommands: string[];    // default: [] — whitelist of broker command aliases
 }
 
