@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: jobs only read the repository.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The published OpenClaw SDK requires Node 24.
+          node-version: "24"
+          cache: npm
+
+      # --ignore-scripts: no install-time code from dependencies runs in CI.
+      - run: npm ci --ignore-scripts
+
+      # Typechecks against the published OpenClaw plugin SDK (devDependency),
+      # not a host-local /opt path.
+      - run: npm run typecheck
+
+      - run: npm test
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # Blocking: anything that ships with the plugin (runtime dependencies).
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # Report only: dev tooling advisories (vitest, the SDK's bundled npm)
+      # are visible in the log but do not block. Dependabot opens the fixes,
+      # and dependency-review blocks new ones on pull requests.
+      - name: Audit all dependencies (report only)
+        run: npm audit --audit-level=high || true
