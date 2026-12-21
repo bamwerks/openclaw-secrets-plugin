@@ -11,13 +11,14 @@
     "rootDir": ".",
     "declaration": true,
     "declarationMap": true,
-    "sourceMap": true,
-    "paths": {
-      "openclaw-plugin-sdk": [
-        "/opt/openclaw/projects/openclaw/dist/plugin-sdk/index.js"
-      ]
-    }
+    "sourceMap": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
 }

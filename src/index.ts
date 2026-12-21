@@ -14,8 +14,9 @@ import type { Static } from "@sinclair/typebox";
 import type {
   OpenClawPluginApi,
   AnyAgentTool,
-} from "/opt/openclaw/projects/openclaw/dist/plugin-sdk/plugin-sdk/index.js";
-import type { OpenClawPluginDefinition } from "/opt/openclaw/projects/openclaw/dist/plugin-sdk/plugins/types.js";
+  OpenClawPluginDefinition,
+  OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfig } from "./config.js";
 import { loadRegistry, findEntry } from "./registry.js";
 import { readGrant, writeGrant } from "./grants.js";
@@ -95,7 +96,6 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
       "Controlled secrets require an active grant (approved by the human operator). " +
       "Restricted secrets are agent-blind — metadata only, no value ever returned.",
     parameters: SecretsGetParams,
-    ownerOnly: true,
     execute: async (
       _toolCallId: string,
       params: SecretsGetParams
@@ -270,7 +270,6 @@ function createSecretsGrantTool(cfg: PluginConfig): AnyAgentTool {
     description:
       "Validate a TOTP code and write a time-limited grant for a controlled or restricted secret.",
     parameters: SecretsGrantParams,
-    ownerOnly: true,
     execute: async (_toolCallId: string, params: SecretsGrantSchemaParams) => {
       const { name, code, ttlSeconds } = params;
 
@@ -345,7 +344,6 @@ function createSecretsElevateTool(cfg: PluginConfig): AnyAgentTool {
       "Validates a TOTP code and writes a 30-minute elevate grant, enabling " +
       "privileged operations (e.g., gateway restart). Requires owner approval.",
     parameters: SecretsElevateParams,
-    ownerOnly: true,
     execute: async (_toolCallId: string, params: SecretsElevateSchemaParams) => {
       const { code } = params;
 
@@ -390,7 +388,6 @@ function createSecretsInvokeTool(cfg: PluginConfig): AnyAgentTool {
       "Proxy a whitelisted command through the secrets-broker for a restricted secret. " +
       "The secret value never enters agent context.",
     parameters: SecretsInvokeParams,
-    ownerOnly: true,
     execute: async (_toolCallId: string, params: SecretsInvokeSchemaParams) => {
       const { name, command, args = [] } = params;
 
@@ -496,12 +493,24 @@ const plugin: OpenClawPluginDefinition = {
   register(api: OpenClawPluginApi): void {
     const cfg = resolveConfig(api.pluginConfig);
 
-    api.registerTool(createSecretsGetTool(cfg), { optional: true });
+    // Read-only metadata tools are available to every sender.
     api.registerTool(createSecretsListTool(cfg), { optional: true });
     api.registerTool(createSecretsStatusTool(cfg), { optional: true });
-    api.registerTool(createSecretsGrantTool(cfg), { optional: true });
-    api.registerTool(createSecretsElevateTool(cfg), { optional: true });
-    api.registerTool(createSecretsInvokeTool(cfg), { optional: true });
+
+    // Value-bearing and grant-writing tools are owner-only. Current OpenClaw
+    // SDKs dropped the `ownerOnly` tool flag (it was silently ignored at
+    // runtime), so gate them in a tool factory on the host-resolved
+    // `senderIsOwner`. Anything other than an explicit `true` (wakes,
+    // non-owner senders, unknown) gets no tool at all.
+    const ownerOnly = (create: (c: PluginConfig) => AnyAgentTool, name: string) =>
+      api.registerTool(
+        (ctx: OpenClawPluginToolContext) => (ctx.senderIsOwner === true ? create(cfg) : null),
+        { optional: true, name },
+      );
+    ownerOnly(createSecretsGetTool, "secrets_get");
+    ownerOnly(createSecretsGrantTool, "secrets_grant");
+    ownerOnly(createSecretsElevateTool, "secrets_elevate");
+    ownerOnly(createSecretsInvokeTool, "secrets_invoke");
 
     if (cfg.allowedCommands.length === 0) {
       api.logger.warn(
