@@ -20,11 +20,12 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           # PRs opened by these accounts skip the sign-off check. The maintainer
-          # opens the agent PRs (Claude and the BamWerks swarm) and reviews them
-          # before merging; Dependabot is GitHub's own bot. This keys on the PR
+          # opens some agent PRs (Claude) and reviews them before merging;
+          # bamwerks-builder[bot] is the BamWerks org's own GitHub App that
+          # opens agent PRs; Dependabot is GitHub's own bot. This keys on the PR
           # opener, which GitHub authenticates, not on commit author emails,
           # which anyone can set.
-          TRUSTED_PR_AUTHORS: "bam0382 dependabot[bot]"
+          TRUSTED_PR_AUTHORS: "bam0382 bamwerks-builder[bot] dependabot[bot]"
         run: |
           for a in $TRUSTED_PR_AUTHORS; do
             if [ "$PR_AUTHOR" = "$a" ]; then
