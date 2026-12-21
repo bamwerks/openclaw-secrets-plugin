@@ -2,7 +2,7 @@
 
 A standalone OpenClaw plugin providing tiered, TOTP-gated, agent-blind secrets access.
 
-![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg) ![OpenClaw compatible](https://img.shields.io/badge/OpenClaw-compatible-blue.svg)
+![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg) ![OpenClaw compatible](https://img.shields.io/badge/OpenClaw-compatible-blue.svg)
 
 ## Overview
 
@@ -191,4 +191,6 @@ These requirements are NOT documented in the OpenClaw plugin docs as of 2026.3.2
 
 ## License
 
-MIT
+Copyright (c) 2026 Brandt Meyers.
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
