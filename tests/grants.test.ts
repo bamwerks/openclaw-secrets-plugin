@@ -1,107 +1,115 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { writeGrant, revokeGrant, parseGrantExpiry, readGrant } from "../src/grants.js";
+import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readGrant, assertNotSelfWritable } from "../src/grants.js";
+import { signGrant } from "../helper/secrets-approve.mjs";
 
-// Mock fs operations
-vi.mock("node:fs", () => ({
-  writeFileSync: vi.fn(),
-  readFileSync: vi.fn(),
-  unlinkSync: vi.fn(),
-}));
+let dir: string;
+let pubPath: string;
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const other = generateKeyPairSync("ed25519");
 
-import { writeFileSync, readFileSync, unlinkSync } from "node:fs";
-
-const mockWriteFileSync = writeFileSync as unknown as ReturnType<typeof vi.fn>;
-const mockReadFileSync = readFileSync as unknown as ReturnType<typeof vi.fn>;
-const mockUnlinkSync = unlinkSync as unknown as ReturnType<typeof vi.fn>;
+function write(name: string, content: string) {
+  writeFileSync(path.join(dir, `${name}.grant`), content);
+}
+function read(name: string, now?: number) {
+  return readGrant(dir, name, { publicKeyPath: pubPath, slackMs: 0, skipKeyOwnershipCheck: true, now });
+}
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  dir = mkdtempSync(path.join(tmpdir(), "grants-"));
+  pubPath = path.join(dir, "grant-signing.pub");
+  writeFileSync(pubPath, publicKey.export({ type: "spki", format: "pem" }));
 });
 
-describe("parseGrantExpiry", () => {
-  it("parses unix timestamps", () => {
-    const future = Math.floor(Date.now() / 1000) + 300;
-    const d = parseGrantExpiry(String(future));
-    expect(d).not.toBeNull();
-    expect(d!.getTime()).toBeCloseTo(future * 1000, -2);
-  });
-
-  it("returns null for empty string", () => {
-    expect(parseGrantExpiry("")).toBeNull();
-  });
-
-  it("parses ISO8601", () => {
-    const iso = new Date(Date.now() + 5000).toISOString();
-    expect(parseGrantExpiry(iso)).not.toBeNull();
-  });
-});
-
-describe("writeGrant", () => {
-  it("creates file with correct unix timestamp content", () => {
-    const before = Math.floor(Date.now() / 1000);
-    writeGrant("/tmp/grants", "my-secret", 300);
-    expect(mockWriteFileSync).toHaveBeenCalledOnce();
-    const [path, content, opts] = mockWriteFileSync.mock.calls[0] as [string, string, { mode: number }];
-    expect(path).toBe("/tmp/grants/my-secret.grant");
-    const ts = Number(content);
-    expect(ts).toBeGreaterThanOrEqual(before + 300);
-    expect(ts).toBeLessThanOrEqual(before + 302);
-    expect(opts.mode).toBe(0o600);
-  });
-
-  it("throws for invalid name", () => {
-    expect(() => writeGrant("/tmp/grants", "../evil", 300)).toThrow("Invalid grant name");
-  });
-
-  it("throws for TTL out of bounds", () => {
-    expect(() => writeGrant("/tmp/grants", "x", 0)).toThrow("Invalid TTL");
-    expect(() => writeGrant("/tmp/grants", "x", 86401)).toThrow("Invalid TTL");
-  });
-
-  it("returns correct metadata", () => {
-    const result = writeGrant("/tmp/grants", "elevate", 1800);
-    expect(result.expiresInSeconds).toBe(1800);
-    expect(result.grantPath).toBe("/tmp/grants/elevate.grant");
-    const nowSec = Math.floor(Date.now() / 1000);
-    const expSec = Math.floor(result.expiresAt.getTime() / 1000);
-    expect(expSec - nowSec).toBeGreaterThanOrEqual(1799);
-  });
-});
-
-describe("revokeGrant", () => {
-  it("returns true when file exists", () => {
-    mockUnlinkSync.mockImplementation(() => undefined);
-    expect(revokeGrant("/tmp/grants", "my-secret")).toBe(true);
-  });
-
-  it("returns false when file does not exist", () => {
-    mockUnlinkSync.mockImplementation(() => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); });
-    expect(revokeGrant("/tmp/grants", "my-secret")).toBe(false);
-  });
-
-  it("throws for invalid name", () => {
-    expect(() => revokeGrant("/tmp/grants", "../../etc/passwd")).toThrow("Invalid grant name");
-  });
-});
-
-describe("readGrant", () => {
-  it("returns granted=false when file missing", () => {
-    mockReadFileSync.mockImplementation(() => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); });
-    const g = readGrant("/tmp/grants", "x");
-    expect(g.granted).toBe(false);
-  });
-
-  it("returns granted=true for future timestamp", () => {
-    const future = Math.floor(Date.now() / 1000) + 300;
-    mockReadFileSync.mockReturnValue(String(future));
-    const g = readGrant("/tmp/grants", "x");
+describe("readGrant (signed grants)", () => {
+  it("accepts a grant signed by the helper key", () => {
+    write("db-pass", JSON.stringify(signGrant("db-pass", 300, privateKey)));
+    const g = read("db-pass");
     expect(g.granted).toBe(true);
+    expect(g.expiresInMs).toBeGreaterThan(290_000);
   });
 
-  it("returns granted=false for expired timestamp", () => {
-    const past = Math.floor(Date.now() / 1000) - 300;
-    mockReadFileSync.mockReturnValue(String(past));
-    const g = readGrant("/tmp/grants", "x", 0);
+  it("rejects the old unsigned timestamp format (forgeable by the openclaw user)", () => {
+    write("db-pass", String(Math.floor(Date.now() / 1000) + 3600));
+    expect(read("db-pass").granted).toBe(false);
+  });
+
+  it("rejects a grant signed by another key", () => {
+    write("db-pass", JSON.stringify(signGrant("db-pass", 300, other.privateKey)));
+    expect(read("db-pass").granted).toBe(false);
+  });
+
+  it("rejects a grant copied to another secret's name", () => {
+    write("db-pass", JSON.stringify(signGrant("open-thing", 300, privateKey)));
+    expect(read("db-pass").granted).toBe(false);
+  });
+
+  it("rejects a grant whose expiry was edited", () => {
+    const g = signGrant("db-pass", 60, privateKey);
+    write("db-pass", JSON.stringify({ ...g, exp: g.exp + 86000 }));
+    expect(read("db-pass").granted).toBe(false);
+  });
+
+  it("reports an expired signed grant as not granted", () => {
+    write("db-pass", JSON.stringify(signGrant("db-pass", 60, privateKey, Date.now() - 120_000)));
+    const g = read("db-pass");
     expect(g.granted).toBe(false);
+    expect(g.expiresInMs).toBe(0);
+  });
+
+  it("returns not granted when the file or key is missing", () => {
+    expect(read("nope").granted).toBe(false);
+    write("db-pass", JSON.stringify(signGrant("db-pass", 300, privateKey)));
+    pubPath = path.join(dir, "missing.pub");
+    expect(read("db-pass").granted).toBe(false);
+  });
+
+  it("refuses names with path characters", () => {
+    expect(read("../etc/passwd").granted).toBe(false);
+  });
+
+  it("checks public key ownership by default", () => {
+    write("db-pass", JSON.stringify(signGrant("db-pass", 300, privateKey)));
+    // The temp key is owned by the test's own account, as a key the agent
+    // could replace would be. Without the skip flag it must be rejected.
+    const g = readGrant(dir, "db-pass", { publicKeyPath: pubPath, slackMs: 0 });
+    expect(g.granted).toBe(false);
+    expect(readFileSync(pubPath, "utf8")).toContain("PUBLIC KEY");
+  });
+});
+
+describe("assertNotSelfWritable", () => {
+  const SELF = 501;
+  const stat = (map: Record<string, { uid: number; mode: number }>) => (p: string) => {
+    const s = map[p];
+    if (!s) throw new Error(`no stat for ${p}`);
+    return s;
+  };
+
+  it("passes for a root-owned 0644 key in a root-owned 0755 dir", () => {
+    expect(() =>
+      assertNotSelfWritable("/etc/k.pub", SELF, stat({ "/etc/k.pub": { uid: 0, mode: 0o100644 }, "/etc": { uid: 0, mode: 0o40755 } }))
+    ).not.toThrow();
+  });
+
+  it("fails when the key is owned by the plugin account", () => {
+    expect(() =>
+      assertNotSelfWritable("/etc/k.pub", SELF, stat({ "/etc/k.pub": { uid: SELF, mode: 0o100644 }, "/etc": { uid: 0, mode: 0o40755 } }))
+    ).toThrow(/own account/);
+  });
+
+  it("fails when the directory is owned by the plugin account", () => {
+    expect(() =>
+      assertNotSelfWritable("/etc/k.pub", SELF, stat({ "/etc/k.pub": { uid: 0, mode: 0o100644 }, "/etc": { uid: SELF, mode: 0o40755 } }))
+    ).toThrow(/own account/);
+  });
+
+  it("fails when the key is group-writable", () => {
+    expect(() =>
+      assertNotSelfWritable("/etc/k.pub", SELF, stat({ "/etc/k.pub": { uid: 0, mode: 0o100664 }, "/etc": { uid: 0, mode: 0o40755 } }))
+    ).toThrow(/writable/);
   });
 });

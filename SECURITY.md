@@ -14,7 +14,8 @@ You should get a first reply within 7 days.
 This plugin gates secret access for OpenClaw agents. Issues that let an
 agent or a non-owner sender read a controlled or restricted secret, forge or
 extend a grant, bypass TOTP, or run a broker command outside
-`allowedCommands` are in scope.
+`allowedCommands` are in scope. See [THREAT_MODEL.md](THREAT_MODEL.md) for the trust boundaries
+and the known open gaps.
 
 ## Supported versions
 

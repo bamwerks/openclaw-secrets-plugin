@@ -19,15 +19,12 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfig } from "./config.js";
 import { loadRegistry, findEntry } from "./registry.js";
-import { readGrant, writeGrant } from "./grants.js";
+import { readGrant, assertNotSelfWritable } from "./grants.js";
 import { fetchFromKeychain } from "./keychain.js";
-import { validateTotp } from "./totp.js";
+import { requestGrant, requestElevate, recordEvent, sudoRunner } from "./approve.js";
+import type { HelperRunner } from "./approve.js";
 import { invokeBroker } from "./broker.js";
 import type { PluginConfig, RegistryEntry, GrantInfo } from "./types.js";
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-const ELEVATE_TTL_SECONDS = 1800; // 30 minutes — hardcoded, not configurable
 
 // ─── Schema Definitions ──────────────────────────────────────────────────────
 
@@ -45,7 +42,11 @@ const SecretsGrantParams = Type.Object({
   name: Type.String({ description: "Secret name to grant access for" }),
   code: Type.String({ description: "6-digit TOTP code" }),
   ttlSeconds: Type.Optional(
-    Type.Number({ description: "Grant TTL in seconds (default: config.grantDefaultTtlSeconds)" })
+    Type.Number({
+      description:
+        "Requested grant TTL in seconds (default: config.grantDefaultTtlSeconds). " +
+        "Capped by config.grantMaxTtlSeconds and by the secrets-approve helper.",
+    })
   ),
 });
 
@@ -68,6 +69,13 @@ type SecretsInvokeSchemaParams = Static<typeof SecretsInvokeParams>;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+function grantFor(cfg: PluginConfig, name: string): GrantInfo {
+  return readGrant(cfg.grantsDir, name, {
+    publicKeyPath: cfg.grantPublicKeyPath,
+    slackMs: cfg.grantTtlSlackMs,
+  });
+}
+
 function formatGrantInfo(grantInfo: GrantInfo): string {
   if (!grantInfo.granted) return "not granted";
   const ms = grantInfo.expiresInMs ?? 0;
@@ -87,7 +95,7 @@ function restrictedMetadata(name: string, grantInfo: GrantInfo): string {
 
 // ─── Tool Factories ───────────────────────────────────────────────────────────
 
-function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
+function createSecretsGetTool(cfg: PluginConfig, run: HelperRunner): AnyAgentTool {
   return {
     name: "secrets_get",
     label: "Get Secret",
@@ -122,7 +130,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
 
       // ── RESTRICTED: agent-blind, exit before any keychain call ──────────
       if (entry.tier === "restricted") {
-        const grantInfo = readGrant(cfg.grantsDir, name, cfg.grantTtlSlackMs);
+        const grantInfo = grantFor(cfg, name);
         // EXIT HERE — no value ever flows to agent
         return {
           content: [{ type: "text" as const, text: restrictedMetadata(name, grantInfo) }],
@@ -132,7 +140,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
 
       // ── CONTROLLED: check grant before fetching ──────────────────────────
       if (entry.tier === "controlled") {
-        const grantInfo = readGrant(cfg.grantsDir, name, cfg.grantTtlSlackMs);
+        const grantInfo = grantFor(cfg, name);
         if (!grantInfo.granted) {
           return {
             content: [
@@ -140,7 +148,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
                 type: "text" as const,
                 text:
                   `Access to "${name}" requires approval.\n` +
-                  `Ask the operator to run: approve ${name} <TOTP_CODE>`,
+                  `Ask the operator for a current TOTP code, then call secrets_grant.`,
               },
             ],
             details: null,
@@ -149,6 +157,7 @@ function createSecretsGetTool(cfg: PluginConfig): AnyAgentTool {
         // Grant is valid — fetch value
         try {
           const value = await fetchFromKeychain(cfg.secretsBin, name);
+          await recordEvent(run, "secret_read", name);
           return {
             content: [{ type: "text" as const, text: value }],
             details: { name, tier: entry.tier, grantStatus: formatGrantInfo(grantInfo) },
@@ -241,7 +250,7 @@ function createSecretsStatusTool(cfg: PluginConfig): AnyAgentTool {
         result["grantRequired"] = false;
         result["note"] = "Open secrets do not require a grant.";
       } else {
-        const grantInfo = readGrant(cfg.grantsDir, name, cfg.grantTtlSlackMs);
+        const grantInfo = grantFor(cfg, name);
         result["grantRequired"] = true;
         result["granted"] = grantInfo.granted;
         result["grantStatus"] = formatGrantInfo(grantInfo);
@@ -263,7 +272,7 @@ function createSecretsStatusTool(cfg: PluginConfig): AnyAgentTool {
   };
 }
 
-function createSecretsGrantTool(cfg: PluginConfig): AnyAgentTool {
+export function createSecretsGrantTool(cfg: PluginConfig, run: HelperRunner): AnyAgentTool {
   return {
     name: "secrets_grant",
     label: "Grant Secret Access",
@@ -302,33 +311,36 @@ function createSecretsGrantTool(cfg: PluginConfig): AnyAgentTool {
         };
       }
 
-      const validation = await validateTotp(code);
-      if (!validation.valid) {
-        return {
-          content: [{ type: "text" as const, text: `Invalid TOTP code.` }],
-          details: { granted: false, error: "Invalid TOTP code" },
-        };
-      }
-
-      const ttl = ttlSeconds ?? cfg.grantDefaultTtlSeconds;
+      // Clamp locally; the helper applies its own cap regardless of what we send.
+      const requested =
+        typeof ttlSeconds === "number" && Number.isFinite(ttlSeconds)
+          ? Math.floor(ttlSeconds)
+          : cfg.grantDefaultTtlSeconds;
+      const ttl = Math.max(1, Math.min(requested, cfg.grantMaxTtlSeconds));
       try {
-        const result = writeGrant(cfg.grantsDir, name, ttl);
+        const result = await requestGrant(run, name, code, ttl);
+        if (!result.granted) {
+          return {
+            content: [{ type: "text" as const, text: `Grant denied: ${result.error ?? "denied"}.` }],
+            details: { granted: false, error: result.error },
+          };
+        }
         return {
           content: [{
             type: "text" as const,
-            text: `Grant written for "${name}". Expires ${result.expiresAt.toISOString()} (${ttl}s).`,
+            text: `Grant written for "${name}". Expires ${result.expiresAt} (${result.expiresInSeconds}s).`,
           }],
           details: {
             granted: true,
             name,
-            expiresAt: result.expiresAt.toISOString(),
+            expiresAt: result.expiresAt,
             expiresInSeconds: result.expiresInSeconds,
           },
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return {
-          content: [{ type: "text" as const, text: `Failed to write grant: ${msg}` }],
+          content: [{ type: "text" as const, text: `Failed to request grant: ${msg}` }],
           details: { granted: false },
         };
       }
@@ -336,43 +348,48 @@ function createSecretsGrantTool(cfg: PluginConfig): AnyAgentTool {
   };
 }
 
-function createSecretsElevateTool(cfg: PluginConfig): AnyAgentTool {
+export function createSecretsElevateTool(cfg: PluginConfig, run: HelperRunner): AnyAgentTool {
   return {
     name: "secrets_elevate",
     label: "Elevate Gateway Access",
     description:
-      "Validates a TOTP code and writes a 30-minute elevate grant, enabling " +
+      "Validates a TOTP code and writes a signed elevate grant (30 minutes by default, set by the helper), enabling " +
       "privileged operations (e.g., gateway restart). Requires owner approval.",
     parameters: SecretsElevateParams,
     execute: async (_toolCallId: string, params: SecretsElevateSchemaParams) => {
       const { code } = params;
 
-      const validation = await validateTotp(code);
-      if (!validation.valid) {
+      if (!/^\d{6}$/.test(code)) {
         return {
-          content: [{ type: "text" as const, text: "Invalid TOTP code. Elevation denied." }],
-          details: { elevated: false, error: "Invalid TOTP code" },
+          content: [{ type: "text" as const, text: "Invalid TOTP code format. Must be 6 digits." }],
+          details: { elevated: false },
         };
       }
-
       try {
-        const result = writeGrant(cfg.grantsDir, "elevate", ELEVATE_TTL_SECONDS);
+        const result = await requestElevate(run, code);
+        if (!result.granted) {
+          return {
+            content: [{ type: "text" as const, text: `Elevation denied: ${result.error ?? "denied"}.` }],
+            details: { elevated: false, error: result.error },
+          };
+        }
+        const minutes = Math.round((result.expiresInSeconds ?? 0) / 60);
         return {
           content: [{
             type: "text" as const,
-            text: `Elevated. Gateway operations enabled for 30 minutes (expires ${result.expiresAt.toISOString()}).`,
+            text: `Elevated for ${minutes} minutes (expires ${result.expiresAt}).`,
           }],
           details: {
             elevated: true,
-            expiresAt: result.expiresAt.toISOString(),
+            expiresAt: result.expiresAt,
             expiresInSeconds: result.expiresInSeconds,
-            windowMinutes: 30,
+            windowMinutes: minutes,
           },
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return {
-          content: [{ type: "text" as const, text: `Failed to write elevate grant: ${msg}` }],
+          content: [{ type: "text" as const, text: `Failed to request elevation: ${msg}` }],
           details: { elevated: false },
         };
       }
@@ -380,7 +397,7 @@ function createSecretsElevateTool(cfg: PluginConfig): AnyAgentTool {
   };
 }
 
-function createSecretsInvokeTool(cfg: PluginConfig): AnyAgentTool {
+function createSecretsInvokeTool(cfg: PluginConfig, run: HelperRunner): AnyAgentTool {
   return {
     name: "secrets_invoke",
     label: "Invoke via Secrets Broker",
@@ -443,7 +460,7 @@ function createSecretsInvokeTool(cfg: PluginConfig): AnyAgentTool {
       }
 
       // Belt-and-suspenders: check active grant
-      const grantInfo = readGrant(cfg.grantsDir, name, cfg.grantTtlSlackMs);
+      const grantInfo = grantFor(cfg, name);
       if (!grantInfo.granted) {
         return {
           content: [{
@@ -456,6 +473,7 @@ function createSecretsInvokeTool(cfg: PluginConfig): AnyAgentTool {
 
       try {
         const result = await invokeBroker(cfg.brokerBin, name, command, args, allowedCmds, cfg.brokerUser);
+        await recordEvent(run, "broker_invoke", name);
         return {
           content: [{
             type: "text" as const,
@@ -492,6 +510,7 @@ const plugin: OpenClawPluginDefinition = {
 
   register(api: OpenClawPluginApi): void {
     const cfg = resolveConfig(api.pluginConfig);
+    const run = sudoRunner({ brokerUser: cfg.brokerUser, approveBin: cfg.approveBin });
 
     // Read-only metadata tools are available to every sender.
     api.registerTool(createSecretsListTool(cfg), { optional: true });
@@ -502,15 +521,37 @@ const plugin: OpenClawPluginDefinition = {
     // runtime), so gate them in a tool factory on the host-resolved
     // `senderIsOwner`. Anything other than an explicit `true` (wakes,
     // non-owner senders, unknown) gets no tool at all.
-    const ownerOnly = (create: (c: PluginConfig) => AnyAgentTool, name: string) =>
+    const ownerOnly = (create: (c: PluginConfig, r: HelperRunner) => AnyAgentTool, name: string) =>
       api.registerTool(
-        (ctx: OpenClawPluginToolContext) => (ctx.senderIsOwner === true ? create(cfg) : null),
+        (ctx: OpenClawPluginToolContext) => (ctx.senderIsOwner === true ? create(cfg, run) : null),
         { optional: true, name },
       );
     ownerOnly(createSecretsGetTool, "secrets_get");
     ownerOnly(createSecretsGrantTool, "secrets_grant");
     ownerOnly(createSecretsElevateTool, "secrets_elevate");
     ownerOnly(createSecretsInvokeTool, "secrets_invoke");
+
+    if (!cfg.brokerUser) {
+      api.logger.warn(
+        `[openclaw-secrets-plugin] brokerUser is not set — secrets_grant, secrets_elevate and secrets_invoke will refuse.`
+      );
+    }
+    // Same-account checks: if openclaw can write these, an agent can forge
+    // grants (public key) or retier secrets (registry).
+    for (const [label, p] of [
+      ["grantPublicKeyPath", cfg.grantPublicKeyPath],
+      ["registryPath", cfg.registryPath],
+    ] as const) {
+      try {
+        assertNotSelfWritable(p);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        api.logger.warn(
+          `[openclaw-secrets-plugin] ${label} is not protected from the openclaw account (${msg}).` +
+            (label === "grantPublicKeyPath" ? " All grants will be rejected." : " Agents could change secret tiers.")
+        );
+      }
+    }
 
     if (cfg.allowedCommands.length === 0) {
       api.logger.warn(

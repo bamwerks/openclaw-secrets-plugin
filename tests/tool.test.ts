@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { parseRegistry } from "../src/registry.js";
-import { parseGrantExpiry } from "../src/grants.js";
 
 // These tests verify the core logic used by tools without needing
 // to instantiate the full plugin (which requires OpenClaw SDK at runtime).
@@ -55,30 +54,12 @@ describe("agent-blind enforcement", () => {
   });
 });
 
-describe("grant expiry math", () => {
-  it("future timestamp is considered valid", () => {
-    const future = Math.floor(Date.now() / 1000) + 3600;
-    const expiry = parseGrantExpiry(String(future));
-    expect(expiry).not.toBeNull();
-    const now = Date.now();
-    expect(expiry!.getTime()).toBeGreaterThan(now);
-  });
-
-  it("past timestamp is considered expired", () => {
-    const past = Math.floor(Date.now() / 1000) - 3600;
-    const expiry = parseGrantExpiry(String(past));
-    expect(expiry).not.toBeNull();
-    const now = Date.now();
-    expect(expiry!.getTime()).toBeLessThan(now);
-  });
-});
-
-describe("full registry parsing (BamWerks defaults)", () => {
+describe("full registry parsing (example registry)", () => {
   const REGISTRY = `
 # BamWerks Secrets Registry
 # Format: name|tier  (tier: open | controlled | restricted)
 bamwerks_app_id|open
-bamwerks_app_pem|open
+bamwerks_app_pem|restricted
 google_api_key|controlled
 cloudflare_api_token|controlled
 oauth_client_secret|restricted
@@ -91,9 +72,9 @@ oauth_app_secret|restricted
     expect(entries).toHaveLength(7);
   });
 
-  it("open entries count is 2", () => {
+  it("open entries count is 1 (private keys never go in open)", () => {
     const entries = parseRegistry(REGISTRY);
-    expect(entries.filter((e) => e.tier === "open")).toHaveLength(2);
+    expect(entries.filter((e) => e.tier === "open")).toHaveLength(1);
   });
 
   it("controlled entries count is 2", () => {
@@ -101,8 +82,8 @@ oauth_app_secret|restricted
     expect(entries.filter((e) => e.tier === "controlled")).toHaveLength(2);
   });
 
-  it("restricted entries count is 3", () => {
+  it("restricted entries count is 4", () => {
     const entries = parseRegistry(REGISTRY);
-    expect(entries.filter((e) => e.tier === "restricted")).toHaveLength(3);
+    expect(entries.filter((e) => e.tier === "restricted")).toHaveLength(4);
   });
 });

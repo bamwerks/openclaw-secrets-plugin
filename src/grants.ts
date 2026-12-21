@@ -1,109 +1,80 @@
-import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { createPublicKey } from "node:crypto";
 import path from "node:path";
+import { verifyGrant } from "../helper/secrets-approve.mjs";
 import type { GrantInfo } from "./types.js";
 
-export interface WriteGrantResult {
-  grantPath: string;
-  expiresAt: Date;
-  expiresInSeconds: number;
+const NOT_GRANTED: GrantInfo = { granted: false, expiresAt: null, expiresInMs: null };
+
+export interface StatLike {
+  uid: number;
+  mode: number;
 }
 
 /**
- * Write a grant file. Content is a Unix timestamp (seconds) representing expiry.
- * grantsDir is owned by openclaw — no sudo required.
+ * Throw if the plugin's own account could change `p` or its directory.
  *
- * @param grantsDir  - /opt/openclaw/.openclaw/grants
- * @param name       - Grant name (pre-validated, alphanumeric+dash only)
- * @param ttlSeconds - Time-to-live in seconds
+ * The plugin runs as the openclaw user, the same account agents run shell
+ * commands as. If that account can replace the grant public key, it can sign
+ * its own grants, so the key must be owned by someone else and not be group-
+ * or world-writable.
  */
-export function writeGrant(
-  grantsDir: string,
-  name: string,
-  ttlSeconds: number
-): WriteGrantResult {
-  // name must be validated upstream — assert the invariant
-  if (!/^[\w\-]+$/.test(name)) {
-    throw new Error(`Invalid grant name: "${name}"`);
+export function assertNotSelfWritable(
+  p: string,
+  selfUid: number | undefined = process.getuid?.(),
+  stat: (p: string) => StatLike = statSync
+): void {
+  for (const target of [p, path.dirname(p)]) {
+    const st = stat(target);
+    if (selfUid !== undefined && st.uid === selfUid) {
+      throw new Error(`${target} is owned by the plugin's own account`);
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(`${target} is group- or world-writable`);
+    }
   }
-  if (ttlSeconds <= 0 || ttlSeconds > 86400) {
-    throw new Error(`Invalid TTL: ${ttlSeconds}s (must be 1–86400)`);
-  }
+}
 
-  const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
-  const unixTs = Math.floor(expiresAt.getTime() / 1000).toString();
-  const grantPath = path.join(grantsDir, `${name}.grant`);
-
-  // mode 0o600 — only openclaw can read/write
-  writeFileSync(grantPath, unixTs, { encoding: "utf8", mode: 0o600 });
-
-  return {
-    grantPath,
-    expiresAt,
-    expiresInSeconds: ttlSeconds,
-  };
+export interface ReadGrantOptions {
+  publicKeyPath: string;
+  slackMs?: number;
+  /** Tests only: skip the ownership check on the public key. */
+  skipKeyOwnershipCheck?: boolean;
+  now?: number;
 }
 
 /**
- * Revoke a grant by deleting the grant file.
- * Returns true if deleted, false if it didn't exist.
+ * Read `<grantsDir>/<name>.grant` and accept it only if it carries a valid
+ * Ed25519 signature from the secrets-approve helper's key. Unsigned files
+ * (the old bare-timestamp format) are rejected: anything running as openclaw
+ * could have written them.
  */
-export function revokeGrant(grantsDir: string, name: string): boolean {
-  if (!/^[\w\-]+$/.test(name)) {
-    throw new Error(`Invalid grant name: "${name}"`);
-  }
-  const grantPath = path.join(grantsDir, `${name}.grant`);
-  try {
-    unlinkSync(grantPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function parseGrantExpiry(content: string): Date | null {
-  const raw = content.trim();
-  if (!raw) return null;
-
-  // Try Unix timestamp (seconds) — pure numeric strings only
-  if (/^\d+$/.test(raw)) {
-    const numeric = Number(raw);
-    if (numeric > 0) {
-      return new Date(numeric * 1000);
-    }
-    return null;
-  }
-
-  // Try ISO8601
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed;
-  }
-
-  return null;
-}
-
-export function readGrant(grantsDir: string, name: string, slackMs = 5000): GrantInfo {
-  const grantPath = path.join(grantsDir, `${name}.grant`);
+export function readGrant(grantsDir: string, name: string, opts: ReadGrantOptions): GrantInfo {
+  if (!/^[\w-]+$/.test(name)) return NOT_GRANTED;
   let content: string;
+  let keyPem: Buffer;
   try {
-    content = readFileSync(grantPath, "utf8");
+    content = readFileSync(path.join(grantsDir, `${name}.grant`), "utf8");
+    if (!opts.skipKeyOwnershipCheck) assertNotSelfWritable(opts.publicKeyPath);
+    keyPem = readFileSync(opts.publicKeyPath);
   } catch {
-    return { granted: false, expiresAt: null, expiresInMs: null };
+    return NOT_GRANTED;
   }
 
-  const expiresAt = parseGrantExpiry(content);
-  if (!expiresAt) {
-    return { granted: false, expiresAt: null, expiresInMs: null };
+  const now = opts.now ?? Date.now();
+  const slackMs = opts.slackMs ?? 5000;
+  let result: { valid: boolean; exp?: number };
+  try {
+    result = verifyGrant(content, name, createPublicKey(keyPem), now - slackMs);
+  } catch {
+    return NOT_GRANTED;
   }
+  if (result.exp === undefined) return NOT_GRANTED;
 
-  const now = Date.now();
-  const expiresMs = expiresAt.getTime();
-  const expiresInMs = expiresMs - now;
-  const granted = expiresMs + slackMs > now;
-
+  const expiresAt = new Date(result.exp * 1000);
   return {
-    granted,
+    granted: result.valid,
     expiresAt,
-    expiresInMs: Math.max(0, expiresInMs),
+    expiresInMs: Math.max(0, expiresAt.getTime() - now),
   };
 }
