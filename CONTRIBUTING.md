@@ -44,6 +44,8 @@ Signed-off-by: Your Name <you@example.com>
 
 A DCO check runs on every pull request and fails if any non-merge commit has no `Signed-off-by` line.
 
+Pull requests opened by the maintainer's account, which include the AI agent PRs, and by Dependabot skip this check. Instead of a sign-off, the maintainer reviews those changes before merging them.
+
 ## License
 
 By contributing, you agree that your contribution is licensed under the Apache License, Version 2.0, the license of this repository (see [LICENSE](LICENSE)).
