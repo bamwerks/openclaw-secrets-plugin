@@ -1,0 +1,39 @@
+name: DCO
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dco:
+    name: DCO sign-off
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every commit has a Signed-off-by line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # List the PR's commits as "sha<TAB>parent-count<TAB>base64(message)".
+          gh api "repos/$REPO/pulls/$PR/commits?per_page=100" --paginate \
+            --jq '.[] | [.sha, (.parents | length | tostring), (.commit.message | @base64)] | @tsv' > commits.tsv
+          missing=0
+          while IFS=$'\t' read -r sha parents msg; do
+            # Merge commits carry no authorship of their own.
+            [ "$parents" -gt 1 ] && continue
+            if ! printf '%s' "$msg" | base64 -d | grep -qE '^Signed-off-by: .+ <[^>]+>$'; then
+              echo "::error::Commit $sha has no 'Signed-off-by: Name <email>' line."
+              missing=1
+            fi
+          done < commits.tsv
+          if [ "$missing" -ne 0 ]; then
+            echo "Sign your commits with 'git commit -s' (see CONTRIBUTING.md)."
+            echo "To fix existing commits: git rebase --signoff origin/main && git push --force-with-lease"
+            exit 1
+          fi
+          echo "All commits are signed off."
