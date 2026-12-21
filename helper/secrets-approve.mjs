@@ -31,7 +31,6 @@
 import {
   appendFileSync,
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -147,6 +146,33 @@ export function assertTrustedPath(p, opts = {}) {
   }
 }
 
+/**
+ * Read a file and check its owner and mode on the same open descriptor, so
+ * the file checked is the file read. The directory is checked by path.
+ *
+ * @param {string} p
+ * @param {{ privateFile?: boolean }} [opts] privateFile: also refuse group/other read
+ * @returns {Buffer}
+ */
+export function readTrustedFile(p, opts = {}) {
+  const uid = process.getuid?.() ?? 0;
+  const dir = statSync(path.dirname(p));
+  if ((dir.uid !== 0 && dir.uid !== uid) || (dir.mode & 0o022) !== 0) {
+    throw new Error(`${path.dirname(p)} is not owned by root or the broker account, or is writable by others`);
+  }
+  const fd = openSync(p, "r");
+  try {
+    const st = fstatSync(fd);
+    if (st.uid !== 0 && st.uid !== uid) throw new Error(`${p} is owned by uid ${st.uid}`);
+    if ((st.mode & (opts.privateFile ? 0o077 : 0o022)) !== 0) {
+      throw new Error(`${p} has unsafe permissions ${(st.mode & 0o777).toString(8)}`);
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // ─── Grant signing ───────────────────────────────────────────────────────────
 
 /**
@@ -213,8 +239,13 @@ function entryHash(entry, prev) {
 
 /** @param {string} file */
 function lastLine(file) {
-  if (!existsSync(file)) return "";
-  const fd = openSync(file, "r");
+  let fd;
+  try {
+    fd = openSync(file, "r");
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return "";
+    throw err;
+  }
   try {
     const size = fstatSync(fd).size;
     const len = Math.min(size, 8192);
@@ -257,8 +288,14 @@ export function audit(cfg, fields) {
  * @returns {{ ok: boolean, lines: number, badLine?: number }}
  */
 export function auditVerify(file) {
-  if (!existsSync(file)) return { ok: true, lines: 0 };
-  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+  let content;
+  try {
+    content = readFileSync(file, "utf8");
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return { ok: true, lines: 0 };
+    throw err;
+  }
+  const lines = content.split("\n").filter(Boolean);
   let prev = "0".repeat(64);
   for (let i = 0; i < lines.length; i++) {
     let rec;
@@ -396,13 +433,7 @@ export function defaultDeps(cfg) {
         return false;
       }
     },
-    loadPrivateKey: () => {
-      assertTrustedPath(cfg.privateKeyPath);
-      if ((statSync(cfg.privateKeyPath).mode & 0o077) !== 0) {
-        throw new Error(`${cfg.privateKeyPath} must be mode 0600`);
-      }
-      return createPrivateKey(readFileSync(cfg.privateKeyPath));
-    },
+    loadPrivateKey: () => createPrivateKey(readTrustedFile(cfg.privateKeyPath, { privateFile: true })),
   };
 }
 
@@ -463,12 +494,20 @@ export function approve(cfg, deps, req) {
 
 /** @param {HelperConfig} cfg @param {boolean} force */
 export function initKeys(cfg, force) {
-  if (existsSync(cfg.privateKeyPath) && !force) {
-    throw new Error(`${cfg.privateKeyPath} exists; pass --force to replace it (revokes all grants)`);
-  }
   mkdirSync(path.dirname(cfg.privateKeyPath), { recursive: true, mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  writeFileSync(cfg.privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  try {
+    // "wx" fails if the key exists, without a separate exists check to race.
+    writeFileSync(cfg.privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }), {
+      mode: 0o600,
+      flag: force ? "w" : "wx",
+    });
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === "EEXIST") {
+      throw new Error(`${cfg.privateKeyPath} exists; pass --force to replace it (revokes all grants)`);
+    }
+    throw err;
+  }
   writeFileSync(cfg.publicKeyPath, publicKey.export({ type: "spki", format: "pem" }), { mode: 0o644 });
 }
 
@@ -492,9 +531,10 @@ export function main(argv) {
   try {
     /** @type {Record<string, unknown>} */
     let raw = {};
-    if (existsSync(CONFIG_PATH)) {
-      assertTrustedPath(CONFIG_PATH);
-      raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+    try {
+      raw = JSON.parse(readTrustedFile(CONFIG_PATH).toString("utf8"));
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== "ENOENT") throw err;
     }
     cfg = resolveHelperConfig(raw);
     mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
@@ -523,10 +563,15 @@ export function main(argv) {
       case "verify": {
         const name = a1 ?? "";
         if (!NAME_RE.test(name)) return 2;
-        const file = path.join(cfg.grantsDir, `${name}.grant`);
-        if (!existsSync(file)) return 1;
-        const pub = createPublicKey(readFileSync(cfg.publicKeyPath));
-        const r = verifyGrant(readFileSync(file, "utf8"), name, pub);
+        let content;
+        try {
+          content = readFileSync(path.join(cfg.grantsDir, `${name}.grant`), "utf8");
+        } catch {
+          out({ valid: false, reason: "no grant" });
+          return 1;
+        }
+        const pub = createPublicKey(readTrustedFile(cfg.publicKeyPath));
+        const r = verifyGrant(content, name, pub);
         out(r);
         return r.valid ? 0 : 1;
       }

@@ -178,3 +178,14 @@ describe("assertTrustedPath", () => {
     ).toThrow(/writable/);
   });
 });
+
+describe("initKeys and readTrustedFile", () => {
+  it("refuses to overwrite an existing key without --force, and reads it back as private", async () => {
+    const { initKeys, readTrustedFile } = await import("../helper/secrets-approve.mjs");
+    const c = { ...cfg, privateKeyPath: path.join(cfg.stateDir, "k"), publicKeyPath: path.join(cfg.stateDir, "k.pub") };
+    initKeys(c, false);
+    expect(() => initKeys(c, false)).toThrow(/exists/);
+    expect(readTrustedFile(c.privateKeyPath, { privateFile: true }).toString()).toContain("PRIVATE KEY");
+    initKeys(c, true);
+  });
+});
