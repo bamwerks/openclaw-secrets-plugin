@@ -1,0 +1,20 @@
+# Paths that need Brandt's review when an agent changes them (Tier 3).
+# Mirrors tier3 in .github/autonomy-tiers.json; keep the two in sync.
+/.github/** @bam0382
+/CODEOWNERS @bam0382
+/.claude/** @bam0382
+/.mcp.json @bam0382
+/CLAUDE.md @bam0382
+/AGENTS.md @bam0382
+/LICENSE* @bam0382
+/NOTICE* @bam0382
+/SECURITY.md @bam0382
+/CONTRIBUTING.md @bam0382
+/package.json @bam0382
+/THREAT_MODEL.md @bam0382
+/src/** @bam0382
+/helper/** @bam0382
+/index.ts @bam0382
+/openclaw.plugin.json @bam0382
+/config/** @bam0382
+/tsconfig.json @bam0382

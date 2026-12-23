@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "_note": "Read by .github/workflows/autonomy-tier.yml from the base branch. First match wins: dependabot_tier1 (Dependabot same-major bumps only), then tier3, then tier1, else default_tier. This file is itself Tier 3.",
+  "default_tier": 3,
+  "tier3": [
+    ".github/**",
+    "CODEOWNERS",
+    ".claude/**",
+    ".mcp.json",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "LICENSE*",
+    "NOTICE*",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "package.json",
+    "THREAT_MODEL.md",
+    "src/**",
+    "helper/**",
+    "index.ts",
+    "openclaw.plugin.json",
+    "config/**",
+    "tsconfig.json"
+  ],
+  "dependabot_tier1": [
+    "package.json",
+    "package-lock.json"
+  ],
+  "tier1": [
+    "README.md",
+    "docs/**",
+    "tests/**",
+    "package-lock.json"
+  ]
+}

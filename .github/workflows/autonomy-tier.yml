@@ -1,0 +1,142 @@
+name: Autonomy tier
+
+# Decides what an agent PR needs before it can merge, from the files it changes.
+# The tier map is read from the BASE branch, so a PR can't loosen its own tier.
+# Agent apps have no Workflows permission, so they can't edit this file either.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+# One evaluation per PR at a time; a newer event supersedes an older run.
+concurrency:
+  group: autonomy-tier-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tier:
+    name: Autonomy tier
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # read the tier map from the base branch
+      pull-requests: read # list the PR's files and reviews
+    steps:
+      - name: Classify the PR and check what it needs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          MAINTAINER: bam0382
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          env = os.environ
+          repo, pr, maintainer = env["REPO"], env["PR"], env["MAINTAINER"]
+          author, head = env["PR_AUTHOR"], env["HEAD_SHA"]
+
+          def gh(path, raw=False):
+              cmd = ["gh", "api", path]
+              if raw:
+                  cmd += ["-H", "Accept: application/vnd.github.raw"]
+              out = subprocess.run(cmd, capture_output=True, text=True)
+              return out.returncode, out.stdout
+
+          def summary(lines):
+              with open(env["GITHUB_STEP_SUMMARY"], "a") as f:
+                  f.write("\n".join(lines) + "\n")
+
+          def finish(ok, msg, detail=()):
+              summary(["## Autonomy tier", "", msg, "", *detail])
+              print(msg)
+              sys.exit(0 if ok else 1)
+
+          # The maintainer's own PRs are his to merge.
+          if author == maintainer:
+              finish(True, f"Opened by {maintainer}; no tier gate applies.")
+
+          if env.get("AGENTS_PAUSED", "").strip().lower() == "true":
+              finish(False, "AGENTS_PAUSED is true: agent PRs can't merge until Brandt turns it off.")
+
+          # Tier map from the base branch. Missing or unreadable means every file is Tier 3.
+          code, body = gh(f"repos/{repo}/contents/.github/autonomy-tiers.json?ref={env['BASE_SHA']}", raw=True)
+          try:
+              tiers = json.loads(body) if code == 0 else {}
+          except json.JSONDecodeError:
+              tiers = {}
+          default = int(tiers.get("default_tier", 3))
+
+          def to_regex(glob):
+              out, i = "", 0
+              while i < len(glob):
+                  if glob.startswith("**/", i):
+                      out, i = out + "(?:.*/)?", i + 3
+                  elif glob.startswith("**", i):
+                      out, i = out + ".*", i + 2
+                  elif glob[i] == "*":
+                      out, i = out + "[^/]*", i + 1
+                  elif glob[i] == "?":
+                      out, i = out + "[^/]", i + 1
+                  else:
+                      out, i = out + re.escape(glob[i]), i + 1
+              return re.compile(out + r"\Z")
+
+          def matches(path, globs):
+              return any(to_regex(g).match(path) for g in globs)
+
+          # Changed files, paged (rename sources count too).
+          files, page = [], 1
+          while True:
+              code, body = gh(f"repos/{repo}/pulls/{pr}/files?per_page=100&page={page}")
+              if code != 0:
+                  finish(False, "Couldn't list the PR's files.")
+              batch = json.loads(body)
+              for f in batch:
+                  files.append(f["filename"])
+                  if f.get("previous_filename"):
+                      files.append(f["previous_filename"])
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          # Dependabot version bumps that stay in the same major version are Tier 1.
+          dependabot_ok = False
+          if author == "dependabot[bot]":
+              m = re.search(r"from v?(\d+)\S* to v?(\d+)", env.get("PR_TITLE", ""))
+              dependabot_ok = bool(m) and m.group(1) == m.group(2)
+
+          def tier_of(path):
+              # Checked before tier3: Dependabot may bump versions in package.json.
+              if dependabot_ok and matches(path, tiers.get("dependabot_tier1", [])):
+                  return 1
+              if matches(path, tiers.get("tier3", [])):
+                  return 3
+              if matches(path, tiers.get("tier1", [])):
+                  return 1
+              return default
+
+          rows = [(p, tier_of(p)) for p in files]
+          tier = max([t for _, t in rows] or [default])
+          detail = ["| File | Tier |", "| --- | --- |"] + [f"| `{p}` | {t} |" for p, t in rows]
+
+          if tier == 1:
+              finish(True, "Tier 1: may merge once the other required checks pass.", detail)
+
+          # Tier 2 and 3 need Brandt's approval on the latest commit. (Tier 2's 24-hour
+          # hold isn't used on these maintenance-only repos, so it's treated like Tier 3.)
+          code, body = gh(f"repos/{repo}/pulls/{pr}/reviews?per_page=100")
+          reviews = json.loads(body) if code == 0 else []
+          mine = [r for r in reviews if r["user"]["login"] == maintainer and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
+          last = mine[-1] if mine else None
+          if last and last["state"] == "APPROVED" and last["commit_id"] == head:
+              finish(True, f"Tier {tier}: approved by {maintainer} on the latest commit.", detail)
+          finish(False, f"Tier {tier}: needs {maintainer}'s approving review on the latest commit.", detail)
+          PY
